@@ -4,7 +4,7 @@ const path = require('path')
 const Bot = require('./bot.js')
 const { generateUsername } = require('./usernames.js')
 
-const PORT = 3000
+const PORT = process.env.PORT || 3000
 const bots = {}
 
 function addBot(username) {
