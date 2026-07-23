@@ -57,8 +57,8 @@ body{font-family:'Segoe UI',system-ui,sans-serif;background:#1a1a2e;color:#e0e0e
 </div>
 
 <div class="add-form">
-  <input type="number" id="randomCount" placeholder="Кол-во" min="1" max="50" value="5" style="max-width:100px">
-  <button class="btn green" id="randomBtn" onclick="createRandom()">Создать рандомных</button>
+  <button class="btn orange" id="rotationBtn" onclick="toggleRotation()">Ротация ВКЛ</button>
+  <span id="rotationTimer" style="color:#e94560;font-size:16px;font-weight:700;line-height:40px;margin-left:15px"></span>
 </div>
 
 <div class="bots" id="botsContainer">
@@ -84,17 +84,34 @@ async function addBot() {
   refresh()
 }
 
-async function createRandom() {
-  const input = document.getElementById('randomCount')
-  const count = parseInt(input.value) || 1
-  input.value = ''
-  const btn = document.getElementById('randomBtn')
-  btn.disabled = true
-  btn.textContent = 'Создание...'
-  await api('/api/bots/create', { count })
-  btn.disabled = false
-  btn.textContent = 'Создать рандомных'
-  refresh()
+let rotationActive = false
+let rotationTimer = 0
+
+async function toggleRotation() {
+  rotationActive = !rotationActive
+  await api('/api/rotation', { enable: rotationActive })
+  if (!rotationActive) {
+    rotationTimer = 0
+    document.getElementById('rotationTimer').textContent = ''
+  }
+}
+
+function updateRotationBtn() {
+  const btn = document.getElementById('rotationBtn')
+  const timerEl = document.getElementById('rotationTimer')
+  if (rotationActive) {
+    btn.textContent = 'Ротация ВЫКЛ'
+    btn.className = 'btn red'
+    if (rotationTimer > 0) {
+      timerEl.textContent = `Следующий бот через: ${rotationTimer}с`
+    } else {
+      timerEl.textContent = 'Запуск...'
+    }
+  } else {
+    btn.textContent = 'Ротация ВКЛ'
+    btn.className = 'btn green'
+    timerEl.textContent = ''
+  }
 }
 
 async function removeBot(name) {
@@ -189,6 +206,18 @@ function renderBots(data) {
           <button class="btn small ${b.behaviors && b.behaviors.chatReply ? 'orange' : 'green'}" onclick="toggleBehavior('${escHtml(name)}','chat',${!(b.behaviors && b.behaviors.chatReply)})">
             ${b.behaviors && b.behaviors.chatReply ? 'Чат ВКЛ' : 'Чат ВЫКЛ'}
           </button>
+          <button class="btn small ${b.behaviors && b.behaviors.aiChat ? 'orange' : 'green'}" onclick="toggleBehavior('${escHtml(name)}','ai',${!(b.behaviors && b.behaviors.aiChat)})">
+            ${b.behaviors && b.behaviors.aiChat ? 'AI ВКЛ' : 'AI ВЫКЛ'}
+          </button>
+          <button class="btn small ${b.behaviors && b.behaviors.aiChatAll ? 'red' : 'green'}" onclick="toggleBehavior('${escHtml(name)}','aiAll',${!(b.behaviors && b.behaviors.aiChatAll)})">
+            ${b.behaviors && b.behaviors.aiChatAll ? 'AI Все ВКЛ' : 'AI Все ВЫКЛ'}
+          </button>
+          <button class="btn small ${b.behaviors && b.behaviors.execCommands ? 'orange' : 'green'}" onclick="toggleBehavior('${escHtml(name)}','exec',${!(b.behaviors && b.behaviors.execCommands)})">
+            ${b.behaviors && b.behaviors.execCommands ? 'Команды ВКЛ' : 'Команды ВЫКЛ'}
+          </button>
+          <button class="btn small ${b.behaviors && b.behaviors.pvp ? 'red' : 'green'}" onclick="toggleBehavior('${escHtml(name)}','pvp',${!(b.behaviors && b.behaviors.pvp)})">
+            ${b.behaviors && b.behaviors.pvp ? 'PvP ВКЛ' : 'PvP ВЫКЛ'}
+          </button>
         ` : ''}
       </div>
       <div class="cmd-input">
@@ -210,6 +239,10 @@ async function refresh() {
   try {
     const data = await api('/api/bots')
     renderBots(data)
+    const rot = await api('/api/rotation/status')
+    rotationActive = rot.active
+    rotationTimer = rot.nextSpawn
+    updateRotationBtn()
   } catch(e) {
     console.error('Refresh error:', e)
   }
@@ -217,6 +250,12 @@ async function refresh() {
 
 refresh()
 setInterval(refresh, 3000)
+setInterval(() => {
+  if (rotationActive && rotationTimer > 0) {
+    rotationTimer--
+    updateRotationBtn()
+  }
+}, 1000)
 </script>
 </body>
 </html>

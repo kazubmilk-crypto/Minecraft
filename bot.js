@@ -1,5 +1,63 @@
 const mineflayer = require('mineflayer')
 const { pathfinder, Movements, goals } = require('mineflayer-pathfinder')
+const http = require('http')
+const https = require('https')
+
+const AI_API_KEY = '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'
+const AI_MODEL = 'llama-3.3-70b-versatile'
+
+function askAI(message) {
+  return new Promise((resolve) => {
+    const body = JSON.stringify({
+      model: AI_MODEL,
+      messages: [
+        { role: 'system', content: 'Ты обычный игрок на майнкрафт сервере. Отвечай очень коротко на русском. 1 предложение. Без markdown. Просто текст. Не начинай ответ с имени бота.' },
+        { role: 'user', content: message },
+      ],
+      max_tokens: 80,
+      temperature: 0.7,
+    })
+    const req = https.request({
+      hostname: 'api.groq.com',
+      path: '/openai/v1/chat/completions',
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'Authorization': `Bearer ${AI_API_KEY}`,
+      },
+    }, (res) => {
+      let data = ''
+      res.on('data', c => data += c)
+      res.on('end', () => {
+        try {
+          const json = JSON.parse(data)
+          if (json.error) {
+            console.log(`[AI] Ошибка: ${json.error.message}`)
+            resolve(null)
+          } else {
+            let content = json.choices?.[0]?.message?.content || null
+            if (content) {
+              content = content.replace(/<think>[\s\S]*?<\/think>/gi, '').trim()
+              content = content.replace(/\*[^*]+\*/g, '').trim()
+              if (content.length > 100) content = content.substring(0, 100)
+            }
+            resolve(content)
+          }
+        } catch(e) {
+          console.log(`[AI] Ошибка парсинга: ${data.substring(0, 200)}`)
+          resolve(null)
+        }
+      })
+    })
+    req.on('error', (e) => {
+      console.log(`[AI] Сетевая ошибка: ${e.message}`)
+      resolve(null)
+    })
+    req.setTimeout(10000, () => { req.destroy(); resolve(null) })
+    req.write(body)
+    req.end()
+  })
+}
 
 class Bot {
   constructor(username, config) {
@@ -19,7 +77,12 @@ class Bot {
       lookAround: false,
       jump: false,
       gather: false,
+      aiChat: false,
+      aiChatAll: false,
+      execCommands: false,
+      pvp: false,
     }
+    this.aiCooldown = false
     this.stats = {
       messagesSent: 0,
       distanceMoved: 0,
@@ -31,6 +94,7 @@ class Bot {
 
   create() {
     this.registered = false
+    this.loggedIn = false
     this.inGame = false
     this.server = 'lobby'
 
@@ -50,6 +114,7 @@ class Bot {
 
     this.bot.on('spawn', () => {
       this.alive = true
+      this.reconnectAttempts = 0
       this.stats.rejoins++
       console.log(`[${this.username}] Заспавнился на ${this.server}`)
 
@@ -59,19 +124,12 @@ class Bot {
         this.movements.allowSprinting = true
         this.bot.pathfinder.setMovements(this.movements)
       } catch(e) {}
-
-      if (!this.registered) {
-        setTimeout(() => {
-          const pass = this.config.password || 'bot12345'
-          this.bot.chat(`/reg ${pass} ${pass}`)
-          console.log(`[${this.username}] Регистрация`)
-          this.registered = true
-        }, 2000)
-      }
     })
 
     this.bot.on('message', (json) => {
       const msg = json.toString()
+      const msgLow = msg.toLowerCase()
+      console.log(`[${this.username}] MSG: "${msg}" | low: "${msgLow}"`)
       this.serverMessages.push({ time: Date.now(), text: msg })
       if (this.serverMessages.length > 100) this.serverMessages.shift()
 
@@ -79,6 +137,7 @@ class Bot {
         console.log(`[${this.username}] Bot-Filter кик`)
         this.alive = false
         this.registered = false
+        this.loggedIn = false
         this.inGame = false
         this.server = 'lobby'
         this.stopBehavior()
@@ -87,27 +146,98 @@ class Bot {
         return
       }
 
-      if (msg.includes('Зарегистрируйтесь') || msg.includes('/reg')) {
-        if (!this.registered) {
+      if (msgLow.includes('неверн') || msgLow.includes('неправильн') || msgLow.includes('ошибк') || msgLow.includes('уже вошёл') || msgLow.includes('уже вошел')) {
+        console.log(`[${this.username}] Ошибка: ${msg.substring(0, 100)}`)
+        if (msgLow.includes('уже зарегистрирован') || msgLow.includes('уже зарег')) {
+          this.registered = true
+          const pass = this.config.password || 'zons123123'
+          this.bot.chat(`/login ${pass}`)
+          this.loggedIn = true
+          console.log(`[${this.username}] Повторная попытка логина`)
+        }
+      }
+
+      if (msgLow.includes('уже зарегистрирован') || msgLow.includes('уже зарег')) {
+        if (!this.loggedIn) {
+          const pass = this.config.password || 'zons123123'
+          this.bot.chat(`/login ${pass}`)
+          this.loggedIn = true
+          console.log(`[${this.username}] Аккаунт существует, логинюсь`)
+        }
+        return
+      }
+
+      if (msgLow.includes('зарегистрируйтесь') || msgLow.includes('войдите') || msgLow.includes('/reg') || msgLow.includes('/login') || msgLow.includes('пароль') || msgLow.includes('введите')) {
+        if (!this.registered && !this.loggedIn) {
           const pass = this.config.password || 'zons123123'
           this.bot.chat(`/reg ${pass} ${pass}`)
           this.registered = true
+          console.log(`[${this.username}] Пробую зарегистрироваться`)
+        } else if (this.registered && !this.loggedIn) {
+          const pass = this.config.password || 'zons123123'
+          this.bot.chat(`/login ${pass}`)
+          this.loggedIn = true
+          console.log(`[${this.username}] Залогинился`)
         }
-      }
-      if (msg.includes('Войдите') || msg.includes('/login')) {
-        const pass = this.config.password || 'zons123123'
-        this.bot.chat(`/login ${pass}`)
       }
 
       if (msg.includes('Успешная регистрация') || msg.includes('Успешный вход') || msg.includes('Добро пожаловать') || msg.includes('Добро пожаловать на сервер')) {
-        if (this.server !== 'grief-1' && this.registered) {
-          console.log(`[${this.username}] В лобби, переходу на grief-1...`)
+        this.alive = true
+        this.reconnectAttempts = 0
+        console.log(`[${this.username}] В лобби, переходу на grief-1...`)
+        if (this.server !== 'grief-1') {
           setTimeout(() => this.joinGrief(), 2000)
         }
       }
 
-      if (msg.includes('grief') || msg.includes('Grief') || msg.includes('Вы на сервере')) {
+      if (msg.includes('grief') || msg.includes('Grief') || msg.includes('Вы на сервере') || msg.includes('Вы перенесены')) {
+        this.alive = true
         console.log(`[${this.username}] Сообщение сервера: ${msg.substring(0, 100)}`)
+      }
+
+      console.log(`[${this.username}] RAW MSG: "${msg}"`)
+
+      const chatMatch = msg.match(/^(?:\[[\w]+\]\s*)?([\wА-Яа-яЁё]+)[\s>]+(.+)/)
+      if (chatMatch) {
+        console.log(`[${this.username}] CHAT MATCH: sender=${chatMatch[1]} text=${chatMatch[2]}`)
+      }
+
+      if (chatMatch && chatMatch[1] !== this.username && this.behaviors.aiChat && !this.aiCooldown) {
+        const sender = chatMatch[1]
+        const chatText = chatMatch[2].trim()
+        let question
+        if (this.behaviors.aiChatAll) {
+          question = chatText
+        } else {
+          const mentionedBot = chatText.toLowerCase().includes(this.username.toLowerCase())
+          if (!mentionedBot) return
+          question = chatText.replace(new RegExp(this.username, 'gi'), '').trim()
+        }
+        console.log(`[${this.username}] AI запрос от ${sender}: ${question}`)
+        this.aiCooldown = true
+        setTimeout(() => { this.aiCooldown = false }, 5000)
+        askAI(question).then(reply => {
+          if (reply && this.bot) {
+            const chatMsg = '!' + reply.substring(0, 199)
+            this.bot.chat(chatMsg)
+            this.stats.messagesSent++
+            this.serverMessages.push({ time: Date.now(), text: `[BOT →] ${chatMsg}` })
+          } else if (!reply) {
+            setTimeout(() => {
+              this.aiCooldown = false
+              askAI(chatText).then(reply2 => {
+                if (reply2 && this.bot) {
+                  const chatMsg = '!' + reply2.substring(0, 199)
+                  this.bot.chat(chatMsg)
+                  this.stats.messagesSent++
+                  this.serverMessages.push({ time: Date.now(), text: `[BOT →] ${chatMsg}` })
+                }
+              })
+            }, 6000)
+          }
+        }).catch(err => {
+          console.log(`[${this.username}] AI ошибка: ${err.message}`)
+        })
       }
     })
 
@@ -122,14 +252,87 @@ class Bot {
       }
     })
 
+    this.bot.on('chat', (username, message) => {
+      if (username === this.username) return
+      console.log(`[${this.username}] Чат от ${username}: ${message}`)
+
+      if (this.behaviors.execCommands) {
+        const msg = message.replace(/^[\wА-Яа-яЁё]+\s+/, '').trim()
+
+        const directCmd = msg.match(/^\/(\w+)\s*(.*)/)
+        if (directCmd) {
+          const cmd = msg
+          console.log(`[${this.username}] Выполняю команду: ${cmd}`)
+          this.bot.chat(cmd)
+          this.stats.messagesSent++
+          this.serverMessages.push({ time: Date.now(), text: `[BOT →] ${cmd}` })
+          return
+        }
+
+        const cmdWords = ['напиши', 'напишите', 'сделай', 'сделайте', 'выполни', 'тыкни', 'отправь', 'напиши команду', 'выполни команду']
+        for (const word of cmdWords) {
+          if (msg.toLowerCase().startsWith(word)) {
+            const rest = msg.substring(word.length).trim()
+            const cmdMatch = rest.match(/^\/?(\w+)\s*(.*)/)
+            if (cmdMatch) {
+              const cmd = `/${cmdMatch[1]}${cmdMatch[2] ? ' ' + cmdMatch[2] : ''}`
+              console.log(`[${this.username}] Выполняю команду: ${cmd}`)
+              this.bot.chat(cmd)
+              this.stats.messagesSent++
+              this.serverMessages.push({ time: Date.now(), text: `[BOT →] ${cmd}` })
+              return
+            }
+          }
+        }
+
+        const anyCmd = msg.match(/(\/\w+\s*\S*)/)
+        if (anyCmd) {
+          const cmd = anyCmd[1].trim()
+          console.log(`[${this.username}] Выполняю команду: ${cmd}`)
+          this.bot.chat(cmd)
+          this.stats.messagesSent++
+          this.serverMessages.push({ time: Date.now(), text: `[BOT →] ${cmd}` })
+          return
+        }
+      }
+
+      if (!this.behaviors.aiChat) return
+      if (this.aiCooldown) return
+      let question
+      if (this.behaviors.aiChatAll) {
+        question = message
+      } else {
+        const mentionedBot = message.toLowerCase().includes(this.username.toLowerCase())
+        if (!mentionedBot) return
+        question = message.replace(new RegExp(this.username, 'gi'), '').trim()
+      }
+      console.log(`[${this.username}] AI запрос: ${question}`)
+      this.aiCooldown = true
+      setTimeout(() => { this.aiCooldown = false }, 5000)
+      askAI(question).then(reply => {
+        if (reply && this.bot) {
+          const chatMsg = '!' + reply.substring(0, 199)
+          this.bot.chat(chatMsg)
+          this.stats.messagesSent++
+          this.serverMessages.push({ time: Date.now(), text: `[BOT →] ${chatMsg}` })
+        }
+      }).catch(err => {
+        console.log(`[${this.username}] AI ошибка: ${err.message}`)
+      })
+    })
+
     this.bot.on('kicked', (reason) => {
       console.log(`[${this.username}] Кикнут: ${reason}`)
       this.stopBehavior()
       this.alive = false
       this.registered = false
+      this.loggedIn = false
       this.inGame = false
       this.server = 'lobby'
-      setTimeout(() => this.create(), 5000)
+      this.reconnectAttempts = (this.reconnectAttempts || 0) + 1
+      const delay = Math.min(this.reconnectAttempts * 5000, 60000)
+      console.log(`[${this.username}] Реконнект через ${delay/1000}с (попытка ${this.reconnectAttempts})`)
+      setTimeout(() => this.create(), delay)
     })
 
     this.bot.on('error', (err) => {
@@ -141,9 +344,13 @@ class Bot {
       this.stopBehavior()
       this.alive = false
       this.registered = false
+      this.loggedIn = false
       this.inGame = false
       this.server = 'lobby'
-      setTimeout(() => this.create(), 5000)
+      this.reconnectAttempts = (this.reconnectAttempts || 0) + 1
+      const delay = Math.min(this.reconnectAttempts * 5000, 60000)
+      console.log(`[${this.username}] Реконнект через ${delay/1000}с (попытка ${this.reconnectAttempts})`)
+      setTimeout(() => this.create(), delay)
     })
   }
 
@@ -213,42 +420,132 @@ class Bot {
     this.behaviors.randomWalk = true
     let lastPos = null
     let stuckCount = 0
+    let phase = 'idle'
+    let phaseEnd = 0
 
-    const walk = () => {
+    const stopAll = () => {
+      if (!this.bot) return
+      this.bot.setControlState('forward', false)
+      this.bot.setControlState('back', false)
+      this.bot.setControlState('left', false)
+      this.bot.setControlState('right', false)
+      this.bot.setControlState('sprint', false)
+      this.bot.setControlState('jump', false)
+    }
+
+    const lookAtRandom = () => {
+      if (!this.bot || !this.alive) return
+      const yaw = Math.random() * Math.PI * 2
+      const pitch = (Math.random() - 0.5) * 0.5
+      this.bot.look(yaw, pitch)
+    }
+
+    const lookAtNearestPlayer = () => {
+      if (!this.bot || !this.alive) return
+      const players = Object.values(this.bot.players)
+        .filter(p => p.username !== this.username && p.entity)
+      if (players.length > 0) {
+        const nearest = players.sort((a, b) => {
+          const dA = a.entity.position.distanceTo(this.bot.entity.position)
+          const dB = b.entity.position.distanceTo(this.bot.entity.position)
+          return dA - dB
+        })[0]
+        const dir = nearest.entity.position.minus(this.bot.entity.position)
+        const yaw = Math.atan2(-dir.x, -dir.z)
+        this.bot.look(yaw, 0)
+      }
+    }
+
+    const walkToYaw = (yaw, sprint) => {
+      if (!this.bot || !this.alive) return
+      this.bot.look(yaw, 0)
+      this.bot.setControlState('forward', true)
+      this.bot.setControlState('sprint', sprint)
+    }
+
+    const tick = () => {
       if (!this.behaviors.randomWalk || !this.bot || !this.alive) return
+      const now = Date.now()
+
+      if (now < phaseEnd) return
 
       const pos = this.bot.entity.position
-      if (lastPos && pos.distanceTo(lastPos) < 0.3) {
+      if (lastPos && pos.distanceTo(lastPos) < 0.2) {
         stuckCount++
-        if (stuckCount >= 2) {
-          const yaw = Math.random() * Math.PI * 2
-          this.bot.look(yaw, 0)
-          this.bot.setControlState('jump', true)
-          setTimeout(() => {
-            if (this.bot) this.bot.setControlState('jump', false)
-          }, 400)
-          stuckCount = 0
-          lastPos = pos.clone()
-          return
-        }
       } else {
         stuckCount = 0
       }
       lastPos = pos.clone()
 
+      if (stuckCount >= 3) {
+        stopAll()
+        this.bot.setControlState('jump', true)
+        setTimeout(() => {
+          if (this.bot) this.bot.setControlState('jump', false)
+        }, 400)
+        const yaw = Math.random() * Math.PI * 2
+        this.bot.look(yaw, 0)
+        stuckCount = 0
+        phaseEnd = now + 1000
+        return
+      }
+
+      const roll = Math.random()
+
+      if (roll < 0.15) {
+        stopAll()
+        phase = 'look'
+        phaseEnd = now + 2000 + Math.random() * 3000
+        lookAtRandom()
+        return
+      }
+
+      if (roll < 0.25) {
+        stopAll()
+        phase = 'lookPlayer'
+        phaseEnd = now + 2000 + Math.random() * 4000
+        lookAtNearestPlayer()
+        return
+      }
+
+      if (roll < 0.35) {
+        stopAll()
+        phase = 'afk'
+        phaseEnd = now + 3000 + Math.random() * 8000
+        return
+      }
+
+      if (roll < 0.45) {
+        stopAll()
+        phase = 'strafe'
+        const yaw = Math.random() * Math.PI * 2
+        this.bot.look(yaw, 0)
+        this.bot.setControlState('left', true)
+        phaseEnd = now + 500 + Math.random() * 1500
+        setTimeout(stopAll, phaseEnd - now)
+        return
+      }
+
+      stopAll()
+      phase = 'walk'
       const yaw = Math.random() * Math.PI * 2
-      this.bot.look(yaw, 0)
-      this.bot.setControlState('forward', true)
-      this.bot.setControlState('sprint', Math.random() > 0.5)
+      const sprint = Math.random() > 0.6
+      walkToYaw(yaw, sprint)
+      const dur = 1500 + Math.random() * 4000
+      phaseEnd = now + dur
       setTimeout(() => {
-        if (this.bot) {
-          this.bot.setControlState('forward', false)
-          this.bot.setControlState('sprint', false)
+        stopAll()
+        if (Math.random() > 0.5) {
+          this.bot.setControlState('jump', true)
+          setTimeout(() => {
+            if (this.bot) this.bot.setControlState('jump', false)
+          }, 300)
         }
-      }, 1000 + Math.random() * 3000)
+      }, dur - 300)
     }
-    walk()
-    const id = setInterval(walk, 3000 + Math.random() * 5000)
+
+    tick()
+    const id = setInterval(tick, 500)
     this.intervals.push(id)
   }
 
@@ -264,28 +561,79 @@ class Bot {
   startRandomChat() {
     if (!this.bot || !this.alive) return
     this.behaviors.chatReply = true
-    const phrases = [
-      'Привет всем!', 'Как дела?', 'Норм сервер', 'Кто тут?',
-      'Хаю хай', 'Всем привет', 'Играем?', 'Хороший сервер',
-      'Кто со мной?', 'Норм', 'Хай', 'Приветик',
-      'Красиво тут', 'Классный сервер', 'Здарова',
-      'Кто хочет в клан?', 'Нормально тут', 'Мне нравится',
-      'Ау', 'Есть кто?', 'Всем добра', 'Хорошо тут',
-    ]
     const chat = () => {
       if (!this.behaviors.chatReply || !this.bot || !this.alive) return
-      const msg = '!' + phrases[Math.floor(Math.random() * phrases.length)]
+      if (this.behaviors.aiChat) return
+      const questions = [
+        'как дела у всех?', 'чем занимаетесь?', 'что строите?',
+        'кто хочет вместе поиграть?', 'какой у вас любимый блок?',
+        'вы тут часто играете?', 'есть кто живой?', 'что делаете?',
+        'как проходит день?', 'кто в каком биоме был?', 'что нашли сегодня?',
+        'какой ресурс ищете?', 'вы за какую сторону?', 'строите дома?',
+        'кто с кем в команде?', 'какой скин у вас?', 'нравится сервер?',
+        'кто хочет в клан?', 'что нового построили?', 'какой план на сегодня?',
+      ]
+      const q = questions[Math.floor(Math.random() * questions.length)]
+      const msg = '!' + q
       this.bot.chat(msg)
       this.stats.messagesSent++
       this.serverMessages.push({ time: Date.now(), text: `[BOT →] ${msg}` })
     }
     chat()
-    const id = setInterval(chat, 30000 + Math.random() * 60000)
+    const id = setInterval(chat, 30000)
     this.intervals.push(id)
   }
 
   stopRandomChat() {
     this.behaviors.chatReply = false
+  }
+
+  startPvp() {
+    if (!this.bot || !this.alive) return
+    this.behaviors.pvp = true
+    const tick = () => {
+      if (!this.behaviors.pvp || !this.bot || !this.alive) return
+      const players = Object.values(this.bot.players)
+        .filter(p => p.username !== this.username && p.entity && p.entity.position)
+      if (players.length === 0) return
+      const nearest = players.sort((a, b) => {
+        const dA = a.entity.position.distanceTo(this.bot.entity.position)
+        const dB = b.entity.position.distanceTo(this.bot.entity.position)
+        return dA - dB
+      })[0]
+      const dist = nearest.entity.position.distanceTo(this.bot.entity.position)
+      const dir = nearest.entity.position.minus(this.bot.entity.position)
+      const yaw = Math.atan2(-dir.x, -dir.z)
+      this.bot.look(yaw, 0)
+      if (dist <= 4) {
+        this.bot.attack(nearest.entity)
+      } else {
+        this.bot.setControlState('forward', true)
+        this.bot.setControlState('sprint', true)
+      }
+    }
+    const attackInterval = setInterval(() => {
+      if (this.behaviors.pvp && this.bot && this.alive) {
+        const players = Object.values(this.bot.players)
+          .filter(p => p.username !== this.username && p.entity && p.entity.position)
+        if (players.length === 0) {
+          this.bot.setControlState('forward', false)
+          this.bot.setControlState('sprint', false)
+        }
+      }
+    }, 500)
+    tick()
+    const id = setInterval(tick, 250)
+    this.intervals.push(id)
+    this.intervals.push(attackInterval)
+  }
+
+  stopPvp() {
+    this.behaviors.pvp = false
+    if (this.bot) {
+      this.bot.setControlState('forward', false)
+      this.bot.setControlState('sprint', false)
+    }
   }
 
   destroy() {

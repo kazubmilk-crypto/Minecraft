@@ -4,8 +4,60 @@ const path = require('path')
 const Bot = require('./bot.js')
 const { generateUsername } = require('./usernames.js')
 
-const PORT = process.env.PORT || 3000
+const PORT = process.env.PORT || 25588
 const bots = {}
+const rotation = { active: false, interval: null, nextSpawn: 0 }
+
+const ENGLISH_NAMES = [
+  'DiamondSteve','CreeperHunter','EnderDragon','WolfMaster','NetherKing',
+  'WitherStorm','IronGolem','VillagerPro','RedstoneGuy','PistonLord',
+  'TNTMaster','ObsidianBoy','EmeraldKing','GoldMiner','DiamondSword',
+  'StoneBuilder','WoodCrafter','SandWalker','SnowFall','LavaDrip',
+  'CaveExplorer','MineShaft','ForestRun','OceanDive','DesertWalk',
+  'SkyBuilder','BaseDefend','PvPKing','PvEMaster','LootGoblin',
+  'SpeedRunner','ParkourPro','BuildKing','CraftMaster','FarmBoy',
+  'TreeCutter','FishCatcher','MobHunter','ZombieSlayer','SkeletonArcher',
+  'SpiderJockey','BlazeFighter','GhastHunter','EndermanSee','CreeperBoom',
+]
+
+function generateEnglishName() {
+  return ENGLISH_NAMES[Math.floor(Math.random() * ENGLISH_NAMES.length)] + Math.floor(Math.random() * 999)
+}
+
+function scheduleNextRotation() {
+  const delay = 45000 + Math.random() * 15000
+  rotation.nextSpawn = Date.now() + delay
+  rotation.interval = setTimeout(() => {
+    if (!rotation.active) return
+    const names = Object.keys(bots)
+    if (names.length >= 5) {
+      const removeName = names[Math.floor(Math.random() * names.length)]
+      console.log(`[Rotation] Удаляю ${removeName}`)
+      removeBot(removeName)
+    }
+    const newName = generateEnglishName()
+    console.log(`[Rotation] Добавляю ${newName}`)
+    addBot(newName)
+    scheduleNextRotation()
+  }, delay)
+}
+
+function startRotation() {
+  if (rotation.active) return
+  rotation.active = true
+  console.log('[Rotation] Запущена ротация ботов')
+  scheduleNextRotation()
+}
+
+function stopRotation() {
+  rotation.active = false
+  rotation.nextSpawn = 0
+  if (rotation.interval) {
+    clearTimeout(rotation.interval)
+    rotation.interval = null
+  }
+  console.log('[Rotation] Остановлена')
+}
 
 function addBot(username) {
   if (bots[username]) return false
@@ -235,6 +287,31 @@ const server = http.createServer((req, res) => {
     return
   }
 
+  if (url.pathname === '/api/rotation' && req.method === 'POST') {
+    let body = ''
+    req.on('data', chunk => body += chunk)
+    req.on('end', () => {
+      try {
+        const data = JSON.parse(body)
+        if (data.enable) startRotation()
+        else stopRotation()
+        res.writeHead(200, { 'Content-Type': 'application/json' })
+        res.end(JSON.stringify({ ok: true, active: rotation.active }))
+      } catch(e) {
+        res.writeHead(400, { 'Content-Type': 'application/json' })
+        res.end(JSON.stringify({ ok: false, error: e.message }))
+      }
+    })
+    return
+  }
+
+  if (url.pathname === '/api/rotation/status' && req.method === 'GET') {
+    const remaining = rotation.active ? Math.max(0, Math.ceil((rotation.nextSpawn - Date.now()) / 1000)) : 0
+    res.writeHead(200, { 'Content-Type': 'application/json' })
+    res.end(JSON.stringify({ active: rotation.active, nextSpawn: remaining }))
+    return
+  }
+
   if (url.pathname === '/api/bot/behavior' && req.method === 'POST') {
     let body = ''
     req.on('data', chunk => body += chunk)
@@ -253,6 +330,16 @@ const server = http.createServer((req, res) => {
         } else if (data.action === 'chat') {
           if (data.enable) bot.startRandomChat()
           else bot.stopRandomChat()
+        } else if (data.action === 'ai') {
+          bot.behaviors.aiChat = data.enable
+        } else if (data.action === 'aiAll') {
+          bot.behaviors.aiChatAll = data.enable
+          bot.behaviors.aiChat = true
+        } else if (data.action === 'exec') {
+          bot.behaviors.execCommands = data.enable
+        } else if (data.action === 'pvp') {
+          if (data.enable) bot.startPvp()
+          else bot.stopPvp()
         }
         res.writeHead(200, { 'Content-Type': 'application/json' })
         res.end(JSON.stringify({ ok: true }))
@@ -264,12 +351,18 @@ const server = http.createServer((req, res) => {
     return
   }
 
+  if (url.pathname === '/favicon.ico') {
+    res.writeHead(204)
+    res.end()
+    return
+  }
+
   res.writeHead(404)
   res.end('Not found')
 })
 
-server.listen(PORT, () => {
-  console.log(`Панель управления ботами: http://localhost:${PORT}`)
+server.listen(PORT, '0.0.0.0', () => {
+  console.log(`Панель управления ботами: http://0.0.0.0:${PORT}`)
 })
 
 process.on('SIGINT', () => {
