@@ -54,9 +54,10 @@ function generateUsername() {
     `${name}${suffix}${Math.floor(Math.random() * 99)}`,
     `${NAMES[Math.floor(Math.random() * NAMES.length)]}${NAMES[Math.floor(Math.random() * NAMES.length)]}${Math.floor(Math.random() * 999)}`,
     `${prefix}${Math.floor(Math.random() * 9999)}`,
-    `${RUSSIAN_NAMES[Math.floor(Math.random() * RUSSIAN_NAMES.length)]}_${Math.floor(Math.random() * 999)}`,
     `${prefix}${name}${Math.floor(Math.random() * 99)}`,
     `${name}${SUFFIXES[Math.floor(Math.random() * SUFFIXES.length)]}${Math.floor(Math.random() * 99)}`,
+    `${NAMES[Math.floor(Math.random() * NAMES.length)]}${Math.floor(Math.random() * 9999)}`,
+    `${prefix}${NAMES[Math.floor(Math.random() * NAMES.length)]}${SUFFIXES[Math.floor(Math.random() * SUFFIXES.length)]}`,
   ]
 
   return formats[Math.floor(Math.random() * formats.length)]
