@@ -1,12 +1,14 @@
 {
-  "name": "mc-bot-panel",
+  "name": "mc-bot-manager",
   "version": "1.0.0",
-  "main": "server.js",
+  "description": "Minecraft Bot Manager",
+  "main": "index.js",
   "scripts": {
-    "start": "node server.js"
+    "start": "node index.js"
   },
   "dependencies": {
     "mineflayer": "^4.20.1",
-    "mineflayer-pathfinder": "^2.4.4"
+    "mineflayer-pathfinder": "^2.4.4",
+    "readline": "^1.3.0"
   }
 }

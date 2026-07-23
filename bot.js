@@ -95,6 +95,8 @@ class Bot {
   create() {
     this.registered = false
     this.loggedIn = false
+    this.captchaPassed = false
+    this.captchaCode = null
     this.inGame = false
     this.server = 'lobby'
 
@@ -126,6 +128,41 @@ class Bot {
       } catch(e) {}
     })
 
+    this.bot.on('windowOpen', (window) => {
+      if (this.captchaPassed) return
+      const title = window.title || ''
+      console.log(`[${this.username}] GUI открыто: ${title}`)
+      if (title.toLowerCase().includes('бот') || title.toLowerCase().includes('captcha') || title.toLowerCase().includes('капча') || title.toLowerCase().includes('против')) {
+        const slots = window.slots
+        for (let i = 0; i < slots.length; i++) {
+          const item = slots[i]
+          if (!item) continue
+          const name = item.name || ''
+          if (name.includes('lime') || name.includes('green') || name.includes('green_terracotta')) {
+            console.log(`[${this.username}] Нашёл зелёную плашку в слоте ${i}, кликаю!`)
+            setTimeout(() => {
+              if (this.bot) this.bot.clickWindow(i, 0, 0)
+            }, 300)
+            return
+          }
+        }
+        console.log(`[${this.username}] Зелёная плашка не найдена, пробую все слоты...`)
+        for (let i = 0; i < slots.length; i++) {
+          const item = slots[i]
+          if (!item) continue
+          const name = item.name || ''
+          const display = item.stack?.nbt?.tag?.display?.Name || ''
+          if (name.includes('stained_glass_pane') && !name.includes('red') && !name.includes('white')) {
+            console.log(`[${this.username}] Нашёл не-красную плашку: ${name} в слоте ${i}`)
+            setTimeout(() => {
+              if (this.bot) this.bot.clickWindow(i, 0, 0)
+            }, 300)
+            return
+          }
+        }
+      }
+    })
+
     this.bot.on('message', (json) => {
       const msg = json.toString()
       const msgLow = msg.toLowerCase()
@@ -138,6 +175,7 @@ class Bot {
         this.alive = false
         this.registered = false
         this.loggedIn = false
+        this.captchaPassed = false
         this.inGame = false
         this.server = 'lobby'
         this.stopBehavior()
@@ -185,9 +223,26 @@ class Bot {
         this.alive = true
         this.reconnectAttempts = 0
         console.log(`[${this.username}] В лобби, переходу на grief-1...`)
-        if (this.server !== 'grief-1') {
+        if (this.server !== 'grief-1' && this.captchaPassed) {
           setTimeout(() => this.joinGrief(), 2000)
         }
+      }
+
+      if (msg.includes('Вы прошли проверку') || msg.includes('Удачной игры') || msg.includes('проверку') || msg.includes('PROVED') || msg.includes('Captcha passed') || msg.includes('Welcome!') || msg.includes('допущен') || msg.includes('Допущен') || msg.includes('пропущен') || msg.includes('капча пройдена')) {
+        if (!this.captchaPassed) {
+          this.captchaPassed = true
+          console.log(`[${this.username}] Капча пройдена! Перехожу на grief-1...`)
+          setTimeout(() => this.bot.chat('/server grief-1'), 1000)
+        }
+      }
+
+      const codeMatch = msg.match(/CODE:\s*(\d{4})/)
+      if (codeMatch && !this.captchaPassed) {
+        const code = codeMatch[1]
+        console.log(`[${this.username}] Капча: ${code}, отправляю...`)
+        setTimeout(() => {
+          if (this.bot && this.alive) this.bot.chat(code)
+        }, 500)
       }
 
       if (msg.includes('grief') || msg.includes('Grief') || msg.includes('Вы на сервере') || msg.includes('Вы перенесены')) {
@@ -327,6 +382,7 @@ class Bot {
       this.alive = false
       this.registered = false
       this.loggedIn = false
+      this.captchaPassed = false
       this.inGame = false
       this.server = 'lobby'
       this.reconnectAttempts = (this.reconnectAttempts || 0) + 1
@@ -345,6 +401,7 @@ class Bot {
       this.alive = false
       this.registered = false
       this.loggedIn = false
+      this.captchaPassed = false
       this.inGame = false
       this.server = 'lobby'
       this.reconnectAttempts = (this.reconnectAttempts || 0) + 1
@@ -591,48 +648,161 @@ class Bot {
   startPvp() {
     if (!this.bot || !this.alive) return
     this.behaviors.pvp = true
-    const tick = () => {
-      if (!this.behaviors.pvp || !this.bot || !this.alive) return
+    let eating = false
+    let canAttack = true
+
+    const stopAll = () => {
+      if (!this.bot) return
+      this.bot.setControlState('forward', false)
+      this.bot.setControlState('back', false)
+      this.bot.setControlState('left', false)
+      this.bot.setControlState('right', false)
+      this.bot.setControlState('sprint', false)
+      this.bot.setControlState('jump', false)
+    }
+
+    const getNearest = () => {
+      if (!this.bot) return null
       const players = Object.values(this.bot.players)
         .filter(p => p.username !== this.username && p.entity && p.entity.position)
-      if (players.length === 0) return
-      const nearest = players.sort((a, b) => {
-        const dA = a.entity.position.distanceTo(this.bot.entity.position)
-        const dB = b.entity.position.distanceTo(this.bot.entity.position)
-        return dA - dB
+      if (!players.length) return null
+      return players.sort((a, b) => {
+        return a.entity.position.distanceTo(this.bot.entity.position) -
+               b.entity.position.distanceTo(this.bot.entity.position)
       })[0]
+    }
+
+    let equippingTotem = false
+
+    const closeWindow = () => {
+      try {
+        const winId = this.bot.inventory.window ? this.bot.inventory.window.id : 0
+        if (winId !== 0) this.bot._client.write('close_window', { windowId: winId })
+      } catch (e) {}
+    }
+
+    const equipTotem = async () => {
+      if (!this.bot || eating || equippingTotem) return
+      if (this.bot.health > 10) return
+      const inOffhand = this.bot.inventory.slots[45]
+      if (inOffhand && inOffhand.name === 'totem_of_undying') return
+      const totemItem = this.bot.inventory.items().find(i => i.name === 'totem_of_undying')
+      if (!totemItem) return
+      equippingTotem = true
+      try {
+        closeWindow()
+        await new Promise(r => setTimeout(r, 100))
+        await this.bot.equip(totemItem, 'off-hand')
+        console.log(`[${this.username}] Тотем в левую руку!`)
+      } catch (e) {
+        console.log(`[${this.username}] Тотем ошибка: ${e.message}`)
+      }
+      equippingTotem = false
+    }
+
+    const eatGoldenApple = async () => {
+      if (!this.bot || eating) return
+      if (this.bot.health > 12) return
+      const gapple = this.bot.inventory.items().find(i => i.name === 'golden_apple' || i.name === 'enchanted_golden_apple')
+      if (!gapple) return
+      const sword = this.bot.inventory.items().find(i => i.name.includes('sword'))
+      eating = true
+      stopAll()
+      try {
+        closeWindow()
+        await new Promise(r => setTimeout(r, 100))
+        const hotbarIdx = this.bot.inventory.slots.indexOf(gapple)
+        if (hotbarIdx >= 36 && hotbarIdx <= 44) {
+          this.bot.setQuickBarSlot(hotbarIdx - 36)
+        } else {
+          await this.bot.equip(gapple, 'hand')
+        }
+        console.log(`[${this.username}] Ем золотое яблоко...`)
+        this.bot.activateItem()
+        await this.bot.consume()
+        console.log(`[${this.username}] Съел!`)
+        await new Promise(r => setTimeout(r, 1000))
+      } catch (e) {
+        console.log(`[${this.username}] Ошибка еды: ${e.message}`)
+      }
+      try {
+        if (sword) {
+          const swordIdx = this.bot.inventory.slots.indexOf(sword)
+          if (swordIdx >= 36 && swordIdx <= 44) {
+            this.bot.setQuickBarSlot(swordIdx - 36)
+          } else {
+            await this.bot.equip(sword, 'hand')
+          }
+          console.log(`[${this.username}] Меч обратно`)
+        }
+      } catch (e) {}
+      eating = false
+    }
+
+    const jumpAndAttack = (entity) => {
+      if (eating || !canAttack || !this.bot || !this.behaviors.pvp) return
+      canAttack = false
+
+      this.bot.setControlState('jump', true)
+      setTimeout(() => {
+        if (!this.bot) { canAttack = true; return }
+        this.bot.setControlState('jump', false)
+        setTimeout(() => {
+          if (!this.bot || !this.behaviors.pvp) { canAttack = true; return }
+          this.bot.attack(entity)
+          setTimeout(() => { canAttack = true }, 500)
+        }, 200)
+      }, 200)
+    }
+
+    const tick = () => {
+      if (!this.behaviors.pvp || !this.bot || !this.alive) return
+      if (eating) {
+        stopAll()
+        return
+      }
+
+      equipTotem()
+      eatGoldenApple()
+      if (eating) {
+        stopAll()
+        return
+      }
+
+      const nearest = getNearest()
+      if (!nearest) { stopAll(); return }
+
       const dist = nearest.entity.position.distanceTo(this.bot.entity.position)
       const dir = nearest.entity.position.minus(this.bot.entity.position)
-      const yaw = Math.atan2(-dir.x, -dir.z)
-      this.bot.look(yaw, 0)
+      this.bot.look(Math.atan2(-dir.x, -dir.z), 0)
+
       if (dist <= 4) {
-        this.bot.attack(nearest.entity)
+        this.bot.setControlState('forward', true)
+        this.bot.setControlState('sprint', dist > 2)
+        jumpAndAttack(nearest.entity)
+      } else if (dist <= 6) {
+        this.bot.setControlState('forward', true)
+        this.bot.setControlState('sprint', true)
       } else {
         this.bot.setControlState('forward', true)
         this.bot.setControlState('sprint', true)
       }
     }
-    const attackInterval = setInterval(() => {
-      if (this.behaviors.pvp && this.bot && this.alive) {
-        const players = Object.values(this.bot.players)
-          .filter(p => p.username !== this.username && p.entity && p.entity.position)
-        if (players.length === 0) {
-          this.bot.setControlState('forward', false)
-          this.bot.setControlState('sprint', false)
-        }
-      }
-    }, 500)
+
     tick()
-    const id = setInterval(tick, 250)
+    const id = setInterval(tick, 200)
     this.intervals.push(id)
-    this.intervals.push(attackInterval)
   }
 
   stopPvp() {
     this.behaviors.pvp = false
     if (this.bot) {
       this.bot.setControlState('forward', false)
+      this.bot.setControlState('back', false)
+      this.bot.setControlState('left', false)
+      this.bot.setControlState('right', false)
       this.bot.setControlState('sprint', false)
+      this.bot.setControlState('jump', false)
     }
   }
 
