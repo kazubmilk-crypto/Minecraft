@@ -56,6 +56,14 @@ body{font-family:'Segoe UI',system-ui,sans-serif;background:#1a1a2e;color:#e0e0e
   <button class="btn" onclick="addBot()">+ Добавить бота</button>
 </div>
 
+<div class="add-form" style="background:#16213e;border-radius:10px;padding:16px 20px;border:1px solid #333;margin-top:10px">
+  <span style="line-height:44px;font-weight:700;color:#e94560;margin-right:10px">Массовое создание:</span>
+  <input type="number" id="batchCount" placeholder="Кол-во" value="5" min="1" max="50" style="max-width:90px">
+  <input type="number" id="batchDelay" placeholder="Кд (сек)" value="30" min="5" max="300" style="max-width:100px">
+  <button class="btn green" id="batchBtn" onclick="startBatch()">Создать ботов</button>
+  <span id="batchStatus" style="color:#aaa;line-height:44px;margin-left:10px;font-size:13px"></span>
+</div>
+
 <div class="add-form">
   <button class="btn orange" id="rotationBtn" onclick="toggleRotation()">Ротация ВКЛ</button>
   <span id="rotationTimer" style="color:#e94560;font-size:16px;font-weight:700;line-height:40px;margin-left:15px"></span>
@@ -81,6 +89,36 @@ async function addBot() {
   if (!name) return
   input.value = ''
   await api('/api/bot/add', { username: name })
+  refresh()
+}
+
+let batchRunning = false
+
+async function startBatch() {
+  if (batchRunning) return
+  const count = parseInt(document.getElementById('batchCount').value) || 5
+  const delay = parseInt(document.getElementById('batchDelay').value) || 30
+  batchRunning = true
+  const btn = document.getElementById('batchBtn')
+  const status = document.getElementById('batchStatus')
+  btn.disabled = true
+  btn.textContent = 'Создание...'
+  status.textContent = `Создаю ${count} ботов с кд ${delay}с...`
+
+  try {
+    const r = await api('/api/bots/batch', { count, delay })
+    if (r.ok) {
+      status.textContent = `Запущено! Создаётся ${r.created.length} ботов...`
+    } else {
+      status.textContent = 'Ошибка: ' + (r.error || 'unknown')
+    }
+  } catch(e) {
+    status.textContent = 'Ошибка сети'
+  }
+
+  btn.disabled = false
+  btn.textContent = 'Создать ботов'
+  setTimeout(() => { status.textContent = ''; batchRunning = false }, 5000)
   refresh()
 }
 

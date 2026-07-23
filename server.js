@@ -287,6 +287,47 @@ const server = http.createServer((req, res) => {
     return
   }
 
+  if (url.pathname === '/api/bots/batch' && req.method === 'POST') {
+    let body = ''
+    req.on('data', chunk => body += chunk)
+    req.on('end', () => {
+      try {
+        const data = JSON.parse(body)
+        const count = Math.min(parseInt(data.count) || 1, 50)
+        const delay = Math.max(parseInt(data.delay) || 30, 5)
+        const created = []
+        let index = 0
+
+        function createNext() {
+          if (index >= count) return
+          let username
+          let attempts = 0
+          do {
+            username = generateUsername()
+            attempts++
+          } while (bots[username] && attempts < 100)
+          if (!bots[username]) {
+            addBot(username)
+            created.push(username)
+            console.log(`[Batch] Создан ${username} (${index + 1}/${count})`)
+          }
+          index++
+          if (index < count) {
+            setTimeout(createNext, delay * 1000)
+          }
+        }
+
+        createNext()
+        res.writeHead(200, { 'Content-Type': 'application/json' })
+        res.end(JSON.stringify({ ok: true, created, total: count, delay }))
+      } catch(e) {
+        res.writeHead(400, { 'Content-Type': 'application/json' })
+        res.end(JSON.stringify({ ok: false, error: e.message }))
+      }
+    })
+    return
+  }
+
   if (url.pathname === '/api/rotation' && req.method === 'POST') {
     let body = ''
     req.on('data', chunk => body += chunk)
